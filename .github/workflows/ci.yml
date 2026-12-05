@@ -1,4 +1,4 @@
-name: CI
+name: CI & Release
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: write
+  packages: write
 
 jobs:
   test:
@@ -23,3 +27,53 @@ jobs:
       - name: Run unit tests
         run: |
           pytest -v
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          VER="$(tr -d ' \r\n' < VERSION)"
+          TAG="v${VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        run: |
+          IMAGE="ghcr.io/yellowdking/voice-hub"
+          docker build -t "${IMAGE}:${{ steps.meta.outputs.version }}" -t "${IMAGE}:latest" .
+          docker push "${IMAGE}:${{ steps.meta.outputs.version }}"
+          docker push "${IMAGE}:latest"
+
+      - name: Create tag & GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists."
+            exit 0
+          fi
+          if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "${TAG}"
+            git push origin "${TAG}"
+          fi
+          gh release create "${TAG}" \
+            --title "voice-hub ${TAG}" \
+            --notes "CPU Mandarin ASR & zh/en/ja/ko Translation Hub (${TAG}) — ghcr.io/yellowdking/voice-hub:${{ steps.meta.outputs.version }}"
