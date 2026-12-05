@@ -1,0 +1,26 @@
+services:
+  voice-hub:
+    build: .
+    image: voice-hub:latest
+    container_name: voice-hub
+    ports:
+      - "18630:18630"
+    volumes:
+      - voice-models:/opt/voice-hub/models
+    environment:
+      - VOICE_PORT=18630
+      - VOICE_IDLE_UNLOAD_SEC=180
+      - VOICE_EXCLUSIVE_MODELS=true
+    mem_limit: 1050m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    restart: unless-stopped
+
+volumes:
+  voice-models:
