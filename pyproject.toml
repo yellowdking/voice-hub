@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "voice-hub"
+version = "0.1.0"
+description = "Lightweight Mandarin ASR & zh/en/ja/ko Translation microservice with built-in VHP-v1 zero-key anti-abuse auth"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "numpy>=1.26.0",
+    "sherpa-onnx>=1.10.30",
+    "ctranslate2>=4.5.0",
+    "sentencepiece>=0.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27.0",
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+voice-hub = "voice_hub.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/voice_hub"]
