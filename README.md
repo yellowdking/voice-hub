@@ -5,9 +5,8 @@
 ## 快速部署
 
 ```bash
-git clone https://github.com/yellowdking/voice-hub.git
-cd voice-hub
-docker compose up -d --build
+curl -fsSLO https://raw.githubusercontent.com/yellowdking/voice-hub/main/docker-compose.yml
+docker compose pull && docker compose up -d
 docker exec voice-hub voice-hub preload
 ```
 

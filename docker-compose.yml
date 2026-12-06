@@ -1,20 +1,29 @@
 services:
   voice-hub:
-    build: .
-    image: voice-hub:latest
+    image: bbplin/voice-hub:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: voice-hub
     ports:
-      - "18630:18630"
+      - "0.0.0.0:${VOICE_PORT:-18630}:18630"
     volumes:
       - voice-models:/opt/voice-hub/models
     environment:
-      - VOICE_PORT=18630
-      - VOICE_IDLE_UNLOAD_SEC=180
-      - VOICE_EXCLUSIVE_MODELS=true
+      VOICE_HOST: "${VOICE_HOST:-0.0.0.0}"
+      VOICE_PORT: "${VOICE_PORT:-18630}"
+      VOICE_IDLE_UNLOAD_SEC: "${VOICE_IDLE_UNLOAD_SEC:-180}"
+      VOICE_EXCLUSIVE_MODELS: "${VOICE_EXCLUSIVE_MODELS:-true}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     mem_limit: 1050m
+    memswap_limit: 2048m
+    cpus: 1.5
     pids_limit: 128
     tmpfs:
-      - /tmp:size=96m,mode=1777
+      - /tmp:size=96m,mode=1777,noexec,nosuid,nodev
     logging:
       driver: json-file
       options:

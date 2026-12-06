@@ -18,6 +18,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,8 +35,9 @@ jobs:
 
   release:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     concurrency:
       group: voice-hub-release-publish
       cancel-in-progress: false
@@ -44,29 +46,85 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Determine release tag
+      - name: Resolve release version & Docker Hub target
         id: meta
         env:
+          RAW_DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || secrets.DOCKER_USERNAME || vars.DOCKER_USERNAME }}
+          RAW_DOCKER_TOKEN: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKERHUB_KEY || secrets.DOCKER_HUB_TOKEN || secrets.DOCKER_TOKEN || secrets.DOCKER_PASSWORD || secrets.DOCKER_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VER="$(tr -d ' \r\n' < VERSION)"
-          TAG="v${VER}"
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; skipping duplicate publish."
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          DOCKER_USER="$(printf '%s' "${RAW_DOCKER_USER}" | tr '[:upper:]' '[:lower:]' | tr -d ' \r\n')"
+          if [ -z "${DOCKER_USER}" ] || [ -z "${RAW_DOCKER_TOKEN}" ]; then
+            echo "ERROR: Docker Hub credentials (DOCKERHUB_USERNAME & DOCKERHUB_TOKEN) are not configured." >&2
+            exit 1
           fi
 
-      - name: Build Docker image & run live VHP-v1 smoke test
+          VER="$(tr -d ' \r\n' < VERSION)"
+          python3 -c '
+          import ast, pathlib, sys, tomllib
+          ver = sys.argv[1]
+          py_ver = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          assert py_ver == ver, f"pyproject.toml={py_ver} != VERSION={ver}"
+          tree = ast.parse(pathlib.Path("src/voice_hub/__init__.py").read_text(encoding="utf-8"))
+          init_ver = next(
+              ast.literal_eval(n.value)
+              for n in tree.body
+              if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__version__" for t in n.targets)
+          )
+          assert init_ver == ver, f"__version__={init_ver} != VERSION={ver}"
+          print(f"Verified version consistency: {ver}")
+          ' "${VER}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [ "${TAG#v}" != "${VER}" ]; then
+              echo "ERROR: Tag ${TAG} != VERSION ${VER}" >&2
+              exit 1
+            fi
+            SHOULD_PUBLISH="true"
+          else
+            TAG="v${VER}"
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              echo "Release ${TAG} already exists; skipping duplicate publish."
+              SHOULD_PUBLISH="false"
+            else
+              SHOULD_PUBLISH="true"
+            fi
+          fi
+
+          IMAGE="${DOCKER_USER}/voice-hub"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "docker_user=${DOCKER_USER}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${TAG}"
+            echo "${IMAGE}:${VER}"
+            echo "${IMAGE}:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local Docker image for smoke test
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: voice-hub:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run live container VHP-v1 smoke test
         if: steps.meta.outputs.should_publish == 'true'
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/yellowdking/voice-hub"
-          VER="${{ steps.meta.outputs.version }}"
-          docker build -t "${IMAGE}:${VER}" -t "${IMAGE}:latest" -t "voice-hub:smoke" .
           trap 'docker rm -f voice-hub-smoke >/dev/null 2>&1 || true' EXIT
           docker run -d --name voice-hub-smoke -p 127.0.0.1:18630:18630 voice-hub:smoke
           ready=0
@@ -81,7 +139,31 @@ jobs:
             docker logs voice-hub-smoke
             exit 1
           fi
-          docker exec voice-hub-smoke python -c "from voice_hub.client import VoiceHubClient; r = VoiceHubClient('127.0.0.1', 18630).ping(); assert r['ok'], r; print('SMOKE_OK:', r)"
+          docker exec voice-hub-smoke python -c "
+          import voice_hub
+          from voice_hub.client import VoiceHubClient
+          assert voice_hub.__version__ == '${{ steps.meta.outputs.version }}', voice_hub.__version__
+          r = VoiceHubClient('127.0.0.1', 18630).ping()
+          assert r['ok'] and r.get('version') == '${{ steps.meta.outputs.version }}', r
+          print('SMOKE_OK:', r)
+          "
+
+      - name: Log in to Docker Hub
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || secrets.DOCKER_USERNAME || vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKERHUB_KEY || secrets.DOCKER_HUB_TOKEN || secrets.DOCKER_TOKEN || secrets.DOCKER_PASSWORD || secrets.DOCKER_KEY }}
+
+      - name: Build and push Docker image to Docker Hub
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Build Python wheel artifact
         if: steps.meta.outputs.should_publish == 'true'
@@ -90,18 +172,6 @@ jobs:
           python3 -m pip install --upgrade pip hatchling
           python3 -m pip wheel --no-deps -w dist .
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-
-      - name: Best-effort push to GHCR
-        if: steps.meta.outputs.should_publish == 'true'
-        env:
-          GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          IMAGE="ghcr.io/yellowdking/voice-hub"
-          VER="${{ steps.meta.outputs.version }}"
-          OWNER_LC="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          if printf '%s' "${GHCR_PAT}" | docker login ghcr.io -u "${OWNER_LC}" --password-stdin >/dev/null 2>&1; then
-            docker push "${IMAGE}:${VER}" && docker push "${IMAGE}:latest" || echo "::notice::GHCR package push skipped (token lacks initial create_package scope)."
-          fi
 
       - name: Create tag & publish GitHub Release
         if: steps.meta.outputs.should_publish == 'true'
@@ -116,6 +186,7 @@ jobs:
             git tag -a "${TAG}" -m "Release ${TAG}"
             git push origin "refs/tags/${TAG}"
           fi
-          gh release create "${TAG}" dist/* \
-            --title "voice-hub ${TAG}" \
-            --generate-notes
+          gh release view "${TAG}" >/dev/null 2>&1 || \
+            gh release create "${TAG}" dist/* \
+              --title "voice-hub ${TAG}" \
+              --generate-notes

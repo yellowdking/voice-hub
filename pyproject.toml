@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "voice-hub"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight Mandarin ASR & zh/en/ja/ko Translation microservice with built-in VHP-v1 zero-key anti-abuse auth"
 readme = "README.md"
 requires-python = ">=3.11"
