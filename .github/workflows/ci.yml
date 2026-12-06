@@ -139,14 +139,7 @@ jobs:
             docker logs voice-hub-smoke
             exit 1
           fi
-          docker exec voice-hub-smoke python -c "
-          import voice_hub
-          from voice_hub.client import VoiceHubClient
-          assert voice_hub.__version__ == '${{ steps.meta.outputs.version }}', voice_hub.__version__
-          r = VoiceHubClient('127.0.0.1', 18630).ping()
-          assert r['ok'] and r.get('version') == '${{ steps.meta.outputs.version }}', r
-          print('SMOKE_OK:', r)
-          "
+          docker exec voice-hub-smoke python -c "import voice_hub; from voice_hub.client import VoiceHubClient; assert voice_hub.__version__ == '${{ steps.meta.outputs.version }}', voice_hub.__version__; r = VoiceHubClient('127.0.0.1', 18630).ping(); assert r['ok'] and r.get('capabilities', {}).get('version') == '${{ steps.meta.outputs.version }}', r; print('SMOKE_OK:', r)"
 
       - name: Log in to Docker Hub
         if: steps.meta.outputs.should_publish == 'true'
